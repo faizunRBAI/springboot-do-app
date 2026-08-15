@@ -1,0 +1,10 @@
+# udap:meta cloud=digitalocean region=nyc1 target=do-droplet
+
+internet: Internet { shape: rectangle; udap-type: generic.user }
+vpc: DigitalOcean NYC1 {
+  nginx: Nginx Reverse Proxy { shape: rectangle; udap-type: do.droplet }
+  springboot: Spring Boot App { shape: rectangle; udap-type: generic.app }
+}
+
+internet -> vpc.nginx: HTTP :80
+vpc.nginx -> vpc.springboot: Proxy :8080

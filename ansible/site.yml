@@ -1,0 +1,176 @@
+---
+- name: Configure Spring Boot application server
+  hosts: app
+  become: true
+  gather_facts: true
+
+  vars:
+    app_name: springboot-do-app
+    app_user: springboot
+    app_dir: /opt/springboot
+    app_jar: "{{ app_dir }}/app.jar"
+    app_port: 8080
+    nginx_port: 80
+
+  pre_tasks:
+    - name: Wait for SSH to become available
+      ansible.builtin.wait_for_connection:
+        delay: 10
+        timeout: 120
+
+    - name: Update apt cache
+      ansible.builtin.apt:
+        update_cache: true
+      retries: 5
+      delay: 10
+      register: apt_update
+      until: apt_update is succeeded
+
+  tasks:
+    # --- Java 17 ---
+    - name: Install Java 17
+      ansible.builtin.apt:
+        name: openjdk-17-jre-headless
+        state: present
+
+    # --- Nginx ---
+    - name: Install Nginx
+      ansible.builtin.apt:
+        name: nginx
+        state: present
+
+    - name: Remove default Nginx site
+      ansible.builtin.file:
+        path: /etc/nginx/sites-enabled/default
+        state: absent
+      notify: Restart Nginx
+
+    - name: Write Nginx reverse-proxy config
+      ansible.builtin.copy:
+        dest: /etc/nginx/sites-available/springboot
+        content: |
+          server {
+              listen {{ nginx_port }};
+              server_name _;
+
+              location / {
+                  proxy_pass         http://127.0.0.1:{{ app_port }};
+                  proxy_set_header   Host              $host;
+                  proxy_set_header   X-Real-IP         $remote_addr;
+                  proxy_set_header   X-Forwarded-For   $proxy_add_x_forwarded_for;
+                  proxy_set_header   X-Forwarded-Proto $scheme;
+                  proxy_read_timeout 60s;
+              }
+          }
+        mode: '0644'
+      notify: Restart Nginx
+
+    - name: Enable Spring Boot Nginx site
+      ansible.builtin.file:
+        src: /etc/nginx/sites-available/springboot
+        dest: /etc/nginx/sites-enabled/springboot
+        state: link
+      notify: Restart Nginx
+
+    # --- App user & directory ---
+    - name: Create app user
+      ansible.builtin.user:
+        name: "{{ app_user }}"
+        system: true
+        shell: /usr/sbin/nologin
+        create_home: false
+
+    - name: Create app directory
+      ansible.builtin.file:
+        path: "{{ app_dir }}"
+        state: directory
+        owner: "{{ app_user }}"
+        group: "{{ app_user }}"
+        mode: '0755'
+
+    # --- Deploy JAR ---
+    - name: Copy Spring Boot JAR to server
+      ansible.builtin.copy:
+        src: "{{ playbook_dir }}/../target/"
+        dest: "{{ app_dir }}/"
+        owner: "{{ app_user }}"
+        group: "{{ app_user }}"
+        mode: '0644'
+      notify: Restart SpringBoot
+
+    - name: Find uploaded JAR file
+      ansible.builtin.find:
+        paths: "{{ app_dir }}"
+        patterns: "*.jar"
+        excludes: "*-sources.jar"
+      register: jar_files
+
+    - name: Symlink latest JAR to app.jar
+      ansible.builtin.file:
+        src: "{{ (jar_files.files | sort(attribute='mtime') | last).path }}"
+        dest: "{{ app_jar }}"
+        state: link
+        owner: "{{ app_user }}"
+        group: "{{ app_user }}"
+      notify: Restart SpringBoot
+
+    # --- Systemd service ---
+    - name: Write systemd service unit
+      ansible.builtin.copy:
+        dest: /etc/systemd/system/springboot.service
+        content: |
+          [Unit]
+          Description=Spring Boot Application
+          After=network.target
+
+          [Service]
+          User={{ app_user }}
+          WorkingDirectory={{ app_dir }}
+          ExecStart=/usr/bin/java -jar {{ app_jar }}
+          SuccessExitStatus=143
+          Restart=on-failure
+          RestartSec=10
+          StandardOutput=journal
+          StandardError=journal
+          SyslogIdentifier=springboot
+
+          [Install]
+          WantedBy=multi-user.target
+        mode: '0644'
+      notify:
+        - Reload systemd
+        - Restart SpringBoot
+
+    - name: Enable and start Spring Boot service
+      ansible.builtin.service:
+        name: springboot
+        enabled: true
+        state: started
+
+    - name: Enable and start Nginx
+      ansible.builtin.service:
+        name: nginx
+        enabled: true
+        state: started
+
+    - name: Wait for app to be reachable on port 80
+      ansible.builtin.wait_for:
+        host: 127.0.0.1
+        port: "{{ nginx_port }}"
+        delay: 5
+        timeout: 60
+
+  handlers:
+    - name: Reload systemd
+      ansible.builtin.systemd:
+        daemon_reload: true
+
+    - name: Restart SpringBoot
+      ansible.builtin.service:
+        name: springboot
+        state: restarted
+
+    - name: Restart Nginx
+      ansible.builtin.service:
+        name: nginx
+        state: restarted
