@@ -114,11 +114,15 @@ jobs:
 
         chmod 600 ~/.ssh/deploy_key
 
-        ssh-keyscan -H "${{ steps.tf_output.outputs.droplet_ip }}" >> ~/.ssh/known_hosts
-
         '
       env:
         SSH_KEY: ${{ secrets.SSH_PRIVATE_KEY }}
+    - name: Wait for SSH port to be ready
+      run: "HOST=\"${{ steps.tf_output.outputs.droplet_ip }}\"\nfor i in $(seq 1 20);\
+        \ do\n  if nc -zv \"$HOST\" 22 2>/dev/null; then\n    echo \"SSH port is open\
+        \ after $i attempt(s)\"\n    break\n  fi\n  echo \"Attempt $i: SSH not ready\
+        \ yet, waiting 15s...\"\n  sleep 15\ndone\nssh-keyscan -T 30 -H \"$HOST\"\
+        \ >> ~/.ssh/known_hosts\n"
     - name: Download JAR artifact
       uses: actions/download-artifact@v4
       with:
